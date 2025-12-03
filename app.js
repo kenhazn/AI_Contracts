@@ -1,0 +1,305 @@
+/**
+ * AI-Contracts MVP front-end.
+ *
+ * This file intentionally uses only vanilla browser APIs and no external dependencies.
+ * Assumptions:
+ * - The user provides a CORS-enabled HTTPS endpoint compatible with the Hugging Face
+ *   Inference API for text-generation-like models.
+ * - The endpoint accepts POST requests with JSON body: { inputs: string, parameters?: {...} }.
+ * - The endpoint returns JSON with a top-level generated text, e.g.
+ *   [{ generated_text: "..." }] or similar.
+ *
+ * Limitations:
+ * - If the endpoint uses a different schema, the user must adapt this file manually.
+ * - This app does not store or transmit any data except to the user-provided Web App URL.
+ */
+
+/**
+ * Hugging Face Router chat-completions endpoint и модель.
+ * Используем OpenAI‑совместимый формат `/v1/chat/completions`.
+ */
+const HF_API_URL = "https://router.huggingface.co/v1/chat/completions";
+const HF_MODEL_ID = "meta-llama/Llama-3.3-70B-Instruct:groq";
+
+/**
+ * Keys used in localStorage (only API key is stored).
+ */
+const STORAGE_KEYS = {
+  apiKey: "ai_contracts_api_key"
+};
+
+/**
+ * Initializes the app on DOMContentLoaded.
+ */
+document.addEventListener("DOMContentLoaded", () => {
+  const apiKeyInput = document.getElementById("apiKey");
+  const dealInput = document.getElementById("dealDescription");
+  const draftOutput = document.getElementById("draftOutput");
+  const statusEl = document.getElementById("status");
+  const generateBtn = document.getElementById("generateBtn");
+  const copyBtn = document.getElementById("copyBtn");
+
+  if (!apiKeyInput || !dealInput || !draftOutput || !statusEl || !generateBtn || !copyBtn) {
+    // Fail fast if DOM is not as expected.
+    console.error("AI-Contracts: Missing required DOM elements.");
+    return;
+  }
+
+  // Restore saved settings.
+  apiKeyInput.value = window.localStorage.getItem(STORAGE_KEYS.apiKey) || "";
+
+  /**
+   * Persists URL and key to localStorage on blur for mild convenience.
+   * Values stay in the browser only; nothing is sent anywhere except to the user URL.
+   */
+  apiKeyInput.addEventListener("blur", () => {
+    window.localStorage.setItem(STORAGE_KEYS.apiKey, apiKeyInput.value.trim());
+  });
+
+  /**
+   * Helper to set status text and visual style.
+   * @param {"ok" | "error" | "info"} kind - High-level state of the last action.
+   * @param {string} message - Short, user-facing message.
+   */
+  function setStatus(kind, message) {
+    statusEl.textContent = message;
+    statusEl.classList.remove("error", "ok");
+    if (kind === "error") statusEl.classList.add("error");
+    if (kind === "ok") statusEl.classList.add("ok");
+  }
+
+  /**
+   * Composes a compact, instructive prompt for the LLM.
+   *
+   * The prompt:
+   * - Asks the model to classify the contract type.
+   * - Asks for a full Russian-language draft (plain text).
+   * - Appends a checklist for a human lawyer.
+   * - Enforces a deterministic, no-explanations output format.
+   *
+   * @param {string} dealDescription - Short free-text description of the deal in Russian.
+   * @returns {string} - The user message for the LLM.
+   */
+  function buildPrompt(dealDescription) {
+    return [
+      "Вы – опытный российский юрист по договорному праву.",
+      "",
+      "На входе: краткое описание сделки от пользователя.",
+      "Задача: на основе этого описания:",
+      "1) Определить подходящий тип договора (например: оказание услуг, подряд, поставка, аренда, агентский, NDA и т.п.).",
+      "2) Сгенерировать полный черновик договора на русском языке в виде plain-text:",
+      "   - заголовок договора;",
+      "   - обозначения и роли сторон (с пустыми полями, если данных не хватает);",
+      "   - предмет договора с привязкой к описанию сделки;",
+      "   - ключевые условия (сроки, цена, порядок оплаты, порядок приёмки и т.п.);",
+      "   - права и обязанности сторон;",
+      "   - ответственность и штрафы (по умолчанию, адаптированные под тип договора);",
+      "   - порядок расторжения, форс-мажор, применимое право;",
+      "   - прочие стандартные boilerplate-условия;",
+      "   - блок для реквизитов сторон.",
+      "",
+      "3) В конце, после текста договора, добавить короткий блок:",
+      "   \"Чек-лист для юриста:\"",
+      "   со списком пунктов, которые нужно проверить вручную, например:",
+      "   - точность сумм, ставок и валюты;",
+      "   - реальные сроки и дедлайны;",
+      "   - реквизиты и наименования сторон;",
+      "   - ответственность, штрафы, лимиты;",
+      "   - специфика услуг/товаров/работ;",
+      "   - пропущенные или неопределенные данные.",
+      "",
+      "Требования к формату вывода:",
+      "- Ответ строго в виде готового текста договора и чек-листа, без пояснений к заданию.",
+      "- Без разметки Markdown, без нумерации уровней заголовков через #.",
+      "- Можно использовать обычные текстовые заголовки и списки с дефисами.",
+      "",
+      "Описание сделки пользователя:",
+      dealDescription.trim()
+    ].join("\n");
+  }
+
+  /**
+   * Создаёт тело запроса в формате OpenAI‑совместимого chat-completions
+   * для Hugging Face Router (`/v1/chat/completions`).
+   *
+   * @param {string} prompt - Полный текст инструкции + описание сделки.
+   * @returns {object} - JSON body для POST на HF Router.
+   */
+  function createRequestBody(prompt) {
+    return {
+      model: HF_MODEL_ID,
+      messages: [
+        {
+          role: "user",
+          content: prompt
+        }
+      ],
+      stream: false
+      // При желании можно добавить:
+      //   temperature, max_tokens, top_p и т.п. по спеке Router.
+    };
+  }
+
+  /**
+   * Extracts the plain text answer from a variety of possible LLM response shapes.
+   * Tries OpenAI-style response first, then falls back to simple heuristics.
+   *
+   * @param {any} data - Parsed JSON response from the LLM backend.
+   * @returns {string | null} - Extracted text, or null if unsupported.
+   */
+  function extractTextFromResponse(data) {
+    // Hugging Face text-generation typical shape: [ { generated_text: "..." }, ... ]
+    if (Array.isArray(data) && data.length > 0) {
+      const first = data[0];
+      if (first && typeof first.generated_text === "string") {
+        return first.generated_text;
+      }
+      // Some chat models on HF use {generated_text: {...}} or {output_text: "..."}.
+      if (typeof first.output_text === "string") return first.output_text;
+      if (first.generated_text && typeof first.generated_text === "object") {
+        // Fallback: join any string fields from nested object.
+        const nested = first.generated_text;
+        const nestedKeys = Object.keys(nested).filter((k) => typeof nested[k] === "string");
+        if (nestedKeys.length === 1) return String(nested[nestedKeys[0]]);
+      }
+    }
+
+    // OpenAI / DeepSeek compatible: { choices: [{ message: { content: "..." } }] }
+    if (
+      data &&
+      Array.isArray(data.choices) &&
+      data.choices[0] &&
+      data.choices[0].message &&
+      typeof data.choices[0].message.content === "string"
+    ) {
+      return data.choices[0].message.content;
+    }
+
+    // Some APIs may respond with { output: "..." } or { text: "..." }.
+    if (typeof data?.output === "string") return data.output;
+    if (typeof data?.text === "string") return data.text;
+
+    // If object has a single string field, use that as a last resort.
+    if (data && typeof data === "object") {
+      const stringKeys = Object.keys(data).filter((k) => typeof data[k] === "string");
+      if (stringKeys.length === 1) {
+        return String(data[stringKeys[0]]);
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Performs the end-to-end generation flow:
+   * - Validates inputs.
+   * - Calls the user-provided LLM endpoint with a single POST request.
+   * - Updates the draft output and status field.
+   */
+  async function handleGenerateClick() {
+    const apiKey = apiKeyInput.value.trim();
+    const deal = dealInput.value.trim();
+
+    // Basic validation with short, loud messages.
+    if (!deal) {
+      setStatus("error", "Missing deal description");
+      return;
+    }
+    if (!apiKey) {
+      setStatus("error", "Missing API key");
+      return;
+    }
+
+    const controller = new AbortController();
+    const { signal } = controller;
+
+    setStatus("info", "Generating...");
+    generateBtn.disabled = true;
+
+    try {
+      const prompt = buildPrompt(deal);
+      const body = createRequestBody(prompt);
+
+      const headers = {
+        "Content-Type": "application/json",
+        // Hugging Face Inference uses Bearer hf_... key.
+        Authorization: `Bearer ${apiKey}`
+      };
+
+      const response = await fetch(HF_API_URL, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        signal
+      });
+
+      if (!response.ok) {
+        // Example: "HTTP 403" / "HTTP 401" / "HTTP 404"
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      const data = await response.json();
+      const text = extractTextFromResponse(data);
+
+      if (!text) {
+        throw new Error("Unsupported response shape");
+      }
+
+      draftOutput.value = text;
+      setStatus("ok", "OK");
+    } catch (err) {
+      // Network or CORS errors usually throw TypeError in the browser.
+      if (err instanceof DOMException && err.name === "AbortError") {
+        setStatus("error", "Request aborted");
+      } else if (err instanceof TypeError) {
+        setStatus("error", "Network error or CORS blocked");
+      } else if (err && typeof err.message === "string") {
+        setStatus("error", err.message);
+      } else {
+        setStatus("error", "Unexpected error");
+      }
+      console.error("AI-Contracts error:", err);
+    } finally {
+      generateBtn.disabled = false;
+    }
+  }
+
+  /**
+   * Copies the entire generated draft to the clipboard, if available.
+   */
+  async function handleCopyClick() {
+    const text = draftOutput.value;
+    if (!text) {
+      setStatus("error", "Nothing to copy");
+      return;
+    }
+
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        // Fallback for very old browsers: select + execCommand.
+        draftOutput.focus();
+        draftOutput.select();
+        document.execCommand("copy");
+      }
+      setStatus("ok", "Copied");
+    } catch (err) {
+      setStatus("error", "Copy failed");
+      console.error("Copy failed:", err);
+    }
+  }
+
+  generateBtn.addEventListener("click", handleGenerateClick);
+  copyBtn.addEventListener("click", handleCopyClick);
+
+  // Allow Ctrl+Enter / Cmd+Enter to trigger generation from the description field.
+  dealInput.addEventListener("keydown", (event) => {
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+      event.preventDefault();
+      handleGenerateClick();
+    }
+  });
+});
+
+
