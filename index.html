@@ -112,6 +112,66 @@
       align-items: center;
       gap: 8px;
     }
+    .card-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .feedback-buttons {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+    .feedback-btn {
+      border-radius: 999px;
+      border: 1px solid rgba(148, 163, 184, 0.4);
+      padding: 6px 10px;
+      font-size: 13px;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: all 0.14s ease;
+      min-width: 36px;
+      height: 32px;
+    }
+    .feedback-btn:hover:not(:disabled) {
+      background: rgba(15, 23, 42, 0.9);
+      border-color: rgba(148, 163, 184, 0.6);
+      transform: scale(1.05);
+    }
+    .feedback-btn:active:not(:disabled) {
+      transform: scale(0.95);
+    }
+    .feedback-btn-like:hover:not(:disabled) {
+      border-color: rgba(34, 197, 94, 0.6);
+      color: #4ade80;
+      background: rgba(22, 163, 74, 0.12);
+    }
+    .feedback-btn-dislike:hover:not(:disabled) {
+      border-color: rgba(239, 68, 68, 0.6);
+      color: #f97373;
+      background: rgba(220, 38, 38, 0.12);
+    }
+    .feedback-btn.active {
+      border-width: 2px;
+    }
+    .feedback-btn-like.active {
+      border-color: #22c55e;
+      color: #4ade80;
+      background: rgba(22, 163, 74, 0.2);
+    }
+    .feedback-btn-dislike.active {
+      border-color: #ef4444;
+      color: #f97373;
+      background: rgba(220, 38, 38, 0.2);
+    }
+    .feedback-btn:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
     .card-title {
       font-size: 13px;
       font-weight: 600;
@@ -319,9 +379,19 @@
       <section class="card" aria-label="Результат генерации договора">
         <div class="card-header">
           <div class="card-title">Черновик договора + чек‑лист</div>
-          <button id="copyBtn" type="button" class="secondary-btn">
-            Копировать всё
-          </button>
+          <div class="card-actions">
+            <div id="feedbackButtons" class="feedback-buttons" style="display: none;">
+              <button id="likeBtn" type="button" class="feedback-btn feedback-btn-like" title="Шаблон понравился">
+                <span class="icon">👍</span>
+              </button>
+              <button id="dislikeBtn" type="button" class="feedback-btn feedback-btn-dislike" title="Шаблон не понравился">
+                <span class="icon">👎</span>
+              </button>
+            </div>
+            <button id="copyBtn" type="button" class="secondary-btn">
+              Копировать всё
+            </button>
+          </div>
         </div>
         <textarea
           id="draftOutput"

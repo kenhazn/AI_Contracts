@@ -25,7 +25,8 @@ const HF_MODEL_ID = "meta-llama/Llama-3.3-70B-Instruct:groq";
  * Keys used in localStorage (only API key is stored).
  */
 const STORAGE_KEYS = {
-  apiKey: "ai_contracts_api_key"
+  apiKey: "ai_contracts_api_key",
+  feedback: "ai_contracts_feedback"
 };
 
 /**
@@ -38,8 +39,11 @@ document.addEventListener("DOMContentLoaded", () => {
   const statusEl = document.getElementById("status");
   const generateBtn = document.getElementById("generateBtn");
   const copyBtn = document.getElementById("copyBtn");
+  const feedbackButtons = document.getElementById("feedbackButtons");
+  const likeBtn = document.getElementById("likeBtn");
+  const dislikeBtn = document.getElementById("dislikeBtn");
 
-  if (!apiKeyInput || !dealInput || !draftOutput || !statusEl || !generateBtn || !copyBtn) {
+  if (!apiKeyInput || !dealInput || !draftOutput || !statusEl || !generateBtn || !copyBtn || !feedbackButtons || !likeBtn || !dislikeBtn) {
     // Fail fast if DOM is not as expected.
     console.error("AI-Contracts: Missing required DOM elements.");
     return;
@@ -191,6 +195,101 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   /**
+   * Сохраняет фидбек в localStorage для аналитики.
+   * 
+   * @param {"like" | "dislike"} feedback - Тип фидбека.
+   * @param {string} dealDescription - Описание сделки.
+   * @param {string} contractText - Сгенерированный текст договора (первые 200 символов для контекста).
+   */
+  function saveFeedback(feedback, dealDescription, contractText) {
+    try {
+      const existing = JSON.parse(window.localStorage.getItem(STORAGE_KEYS.feedback) || "[]");
+      const feedbackEntry = {
+        timestamp: new Date().toISOString(),
+        feedback: feedback,
+        dealDescription: dealDescription.substring(0, 200), // Первые 200 символов для контекста
+        contractPreview: contractText.substring(0, 200), // Первые 200 символов договора
+        model: HF_MODEL_ID
+      };
+      existing.push(feedbackEntry);
+      // Храним последние 1000 записей
+      const trimmed = existing.slice(-1000);
+      window.localStorage.setItem(STORAGE_KEYS.feedback, JSON.stringify(trimmed));
+      console.log("Feedback saved:", feedbackEntry);
+    } catch (err) {
+      console.error("Failed to save feedback:", err);
+    }
+  }
+
+  /**
+   * Показывает кнопки фидбека и сбрасывает их состояние.
+   */
+  function showFeedbackButtons() {
+    feedbackButtons.style.display = "flex";
+    likeBtn.classList.remove("active");
+    dislikeBtn.classList.remove("active");
+    likeBtn.disabled = false;
+    dislikeBtn.disabled = false;
+  }
+
+  /**
+   * Скрывает кнопки фидбека.
+   */
+  function hideFeedbackButtons() {
+    feedbackButtons.style.display = "none";
+  }
+
+  /**
+   * Обработчик клика на кнопку лайк.
+   */
+  function handleLikeClick() {
+    const deal = dealInput.value.trim();
+    const contractText = draftOutput.value;
+    
+    if (!contractText) return;
+
+    likeBtn.classList.add("active");
+    dislikeBtn.classList.remove("active");
+    likeBtn.disabled = true;
+    dislikeBtn.disabled = true;
+    
+    saveFeedback("like", deal, contractText);
+    setStatus("ok", "Спасибо за отзыв!");
+    
+    // Через 2 секунды вернуть кнопки в исходное состояние
+    setTimeout(() => {
+      likeBtn.classList.remove("active");
+      likeBtn.disabled = false;
+      dislikeBtn.disabled = false;
+    }, 2000);
+  }
+
+  /**
+   * Обработчик клика на кнопку дизлайк.
+   */
+  function handleDislikeClick() {
+    const deal = dealInput.value.trim();
+    const contractText = draftOutput.value;
+    
+    if (!contractText) return;
+
+    dislikeBtn.classList.add("active");
+    likeBtn.classList.remove("active");
+    likeBtn.disabled = true;
+    dislikeBtn.disabled = true;
+    
+    saveFeedback("dislike", deal, contractText);
+    setStatus("ok", "Спасибо за отзыв!");
+    
+    // Через 2 секунды вернуть кнопки в исходное состояние
+    setTimeout(() => {
+      dislikeBtn.classList.remove("active");
+      likeBtn.disabled = false;
+      dislikeBtn.disabled = false;
+    }, 2000);
+  }
+
+  /**
    * Performs the end-to-end generation flow:
    * - Validates inputs.
    * - Calls the user-provided LLM endpoint with a single POST request.
@@ -209,6 +308,9 @@ document.addEventListener("DOMContentLoaded", () => {
       setStatus("error", "Missing API key");
       return;
     }
+
+    // Скрываем кнопки фидбека при новой генерации
+    hideFeedbackButtons();
 
     const controller = new AbortController();
     const { signal } = controller;
@@ -247,6 +349,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
       draftOutput.value = text;
       setStatus("ok", "OK");
+      
+      // Показываем кнопки фидбека после успешной генерации
+      showFeedbackButtons();
     } catch (err) {
       // Network or CORS errors usually throw TypeError in the browser.
       if (err instanceof DOMException && err.name === "AbortError") {
@@ -292,6 +397,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
   generateBtn.addEventListener("click", handleGenerateClick);
   copyBtn.addEventListener("click", handleCopyClick);
+  likeBtn.addEventListener("click", handleLikeClick);
+  dislikeBtn.addEventListener("click", handleDislikeClick);
 
   // Allow Ctrl+Enter / Cmd+Enter to trigger generation from the description field.
   dealInput.addEventListener("keydown", (event) => {
