@@ -256,6 +256,10 @@ document.addEventListener("DOMContentLoaded", () => {
     saveFeedback("like", deal, contractText);
     setStatus("ok", "Спасибо за отзыв!");
     
+    // ---------- ANALYTICS ----------
+    sendAnalyticsEvent("feedback_like");
+    // -------------------------------
+    
     // Через 2 секунды вернуть кнопки в исходное состояние
     setTimeout(() => {
       likeBtn.classList.remove("active");
@@ -280,6 +284,10 @@ document.addEventListener("DOMContentLoaded", () => {
     
     saveFeedback("dislike", deal, contractText);
     setStatus("ok", "Спасибо за отзыв!");
+
+    // ---------- ANALYTICS ----------
+    sendAnalyticsEvent("feedback_dislike");
+    // -------------------------------
     
     // Через 2 секунды вернуть кнопки в исходное состояние
     setTimeout(() => {
@@ -328,6 +336,10 @@ document.addEventListener("DOMContentLoaded", () => {
         Authorization: `Bearer ${apiKey}`
       };
 
+      // ---------- ANALYTICS ----------
+      var modelStart = performance.now();
+      // -------------------------------
+      
       const response = await fetch(HF_API_URL, {
         method: "POST",
         headers,
@@ -349,6 +361,14 @@ document.addEventListener("DOMContentLoaded", () => {
 
       draftOutput.value = text;
       setStatus("ok", "OK");
+
+      // ---------- ANALYTICS: unified event ----------
+      const modelMs = performance.now() - modelStart;
+      sendAnalyticsEvent("generation", {
+        ms: Math.round(modelMs),
+        deal: deal.substring(0, 200)
+      });
+      // -----------------------------------------------
       
       // Показываем кнопки фидбека после успешной генерации
       showFeedbackButtons();
@@ -389,6 +409,11 @@ document.addEventListener("DOMContentLoaded", () => {
         document.execCommand("copy");
       }
       setStatus("ok", "Copied");
+
+      // ---------- ANALYTICS ----------
+      sendAnalyticsEvent("copy_all");
+      // -------------------------------
+
     } catch (err) {
       setStatus("error", "Copy failed");
       console.error("Copy failed:", err);
@@ -407,6 +432,48 @@ document.addEventListener("DOMContentLoaded", () => {
       handleGenerateClick();
     }
   });
+
+  /* ------------------ ANALYTICS MODULE ------------------ */
+
+  const GAS_ANALYTICS_URL = "https://script.google.com/macros/s/AKfycbzzLnd8zRfgcmGg_52XpXAoY6l4RnRf4iM5LUFpNQx3ampuB2w4JOWM2m_7x8WEgmdsQA/exec";
+
+  const ANALYTICS_USER_KEY = "gas_user_id";
+
+  function getUserId() {
+    let id = localStorage.getItem(ANALYTICS_USER_KEY);
+    if (!id) {
+      id = "u_" + Math.random().toString(36).slice(2) + Date.now().toString(36);
+      localStorage.setItem(ANALYTICS_USER_KEY, id);
+    }
+    return id;
+  }
+
+  function analyticsStatus(msg) {
+    const s = document.getElementById("status");
+    if (!s) return;
+    s.textContent = msg;
+    s.classList.remove("error", "ok");
+    s.classList.add("ok");
+    setTimeout(() => {
+      s.textContent = "";
+      s.classList.remove("ok");
+    }, 800);
+  }
+
+  function sendAnalyticsEvent(eventName, payload = {}) {
+    const body = "data=" + encodeURIComponent(JSON.stringify({
+      event: eventName,
+      userId: getUserId(),
+      payload
+    }));
+
+    fetch(GAS_ANALYTICS_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body
+    }).then(() => {
+      analyticsStatus("↑ logged");
+    }).catch(() => {});
+  }
+  /* ---------------------------------------------------------------------- */
 });
-
-
